@@ -32,6 +32,13 @@ on the phone.
 2. No metamodule required (the module bind-mounts directly; it does not
    rely on `system/` overlay mounting).
 
+From a terminal with `adb` and a rooted device connected:
+
+```sh
+tools/install-device.sh -r            # push, install, reboot to activate
+tools/install-device.sh -s SERIAL -r  # pick a device
+```
+
 ## Adding your proxy's CA (any of three ways)
 
 **A. Laptop helper (recommended for Burp's DER export):**
@@ -84,7 +91,7 @@ the stock certificate stores were never touched.
 - `action.sh` – on-demand rescan of `/sdcard/mitm-certs`
 - `hash-cert.sh` – on-device `<subject_hash_old>.0` computation (PEM/DER)
 - `customize.sh` / `uninstall.sh` – install permissions / documented no-op
-- `tools/add-cert.sh`, `tools/make-zip.sh` – laptop helpers
+- `tools/add-cert.sh`, `tools/make-zip.sh`, `tools/install-device.sh` – laptop helpers
 - `certs/` – your staged CAs (gitignored; never commit real certs)
 
 ## License
