@@ -6,12 +6,18 @@ friends. No app modifications, no per-app config.
 
 ## How it works
 
-At every boot the module rebuilds a merged trust store — all stock
-certificates plus your staged custom CAs — and bind-mounts it over **both**
-system trust locations Android 14+ actually consults:
+At every boot the module rebuilds a merged trust store for **both** system
+trust locations Android 14+ actually consults:
 
 - `/apex/com.android.conscrypt/cacerts` (the one most guides miss)
 - `/system/etc/security/cacerts`
+
+Each store is merged from **its own** stock directory, because the two are
+not identical (the system store carries OEM certificates the APEX store
+lacks, and vice versa). The result is bind-mounted only after it has been
+verified: right mount source, right file count, every byte identical to the
+staged copy. If verification fails the bind is removed again, so a failed
+boot leaves the stock stores visible instead of a partial or empty one.
 
 Merging is **additive only**: stock certificates are copied through
 untouched. A staged file whose name collides with a *different* stock
@@ -71,12 +77,40 @@ single-cert files.
 
 After reboot, with a root shell:
 ```sh
-su -c 'ls /apex/com.android.conscrypt/cacerts/ | wc -l'   # 120 + your certs
-su -c 'ls /system/etc/security/cacerts/ | wc -l'
+su -c 'ls /apex/com.android.conscrypt/cacerts/ | wc -l'   # stock + your certs
+su -c 'ls /system/etc/security/cacerts/ | wc -l'          # stock + your certs
+su -c 'grep mitm-ca-system /data/adb/modules/mitm-ca-system/mitm-ca-system.log | tail -5'
 ```
-Then point your proxy at the device and confirm a TLS handshake for an
-intercepted host. The module log lives at
+The log should end with `bound and verified` (or
+`service.sh: all stores healthy`) lines. Then point your proxy at the device
+and confirm a TLS handshake for an intercepted host. The module log lives at
 `/data/adb/modules/mitm-ca-system/mitm-ca-system.log`.
+
+## Failure handling
+
+`post-fs-data.sh` waits up to 20 s for a **non-empty** APEX store. If it
+still is not populated, nothing is bound at all and the stock stores stay
+visible — a zero-certificate trust store is never exposed.
+
+`service.sh` runs at `late_start` and repeats up to 6 times (10 s apart)
+until both stores verify. It does not trust a mount just because a mount
+exists at the path: it compares the mount source, the file count and the
+contents against the staged directory, removes its own stale bind if the
+source was deleted, and rebuilds when the state file belongs to a previous
+boot. Boots where both stores verified are logged with the kernel boot id.
+
+Uninstalling the module unmounts its binds and removes the staging data
+immediately; a reboot is still the clean way to return to stock TLS.
+
+## Tests
+
+`tests/run-host-tests.sh` exercises the real scripts in a private mount
+namespace (needs `unshare`) and cross-checks `hash-cert.sh` against OpenSSL.
+It covers the happy path, a re-run in the same boot, an APEX store that
+activates late, a partially deleted staging dir, stale state from a previous
+boot, colliding certificates, foreign mounts, uninstall, and a faithful
+reproduction of the 2026-12-13 zero-certificate failure. It also checks the
+flashable zip contents. 91 checks, no device needed.
 
 ## Uninstall
 
@@ -86,12 +120,15 @@ the stock certificate stores were never touched.
 ## Files
 
 - `module.prop` – module metadata
-- `post-fs-data.sh` – pre-zygote merge + bind of both stores (blocking stage)
+- `common.sh` – shared paths, logging, mount/verification helpers
+- `post-fs-data.sh` – pre-zygote merge + verified bind of both stores (blocking stage)
 - `service.sh` – late_start safety net, re-applies binds if APEX was late
 - `action.sh` – on-demand rescan of `/sdcard/mitm-certs`
-- `hash-cert.sh` – on-device `<subject_hash_old>.0` computation (PEM/DER)
-- `customize.sh` / `uninstall.sh` – install permissions / documented no-op
+- `hash-cert.sh` – on-device `<subject_hash_old>.0` computation and PEM
+  normalization (PEM/DER; pure shell, no OpenSSL on the phone)
+- `customize.sh` / `uninstall.sh` – install permissions / immediate cleanup
 - `tools/add-cert.sh`, `tools/make-zip.sh`, `tools/install-device.sh` – laptop helpers
+- `tests/run-host-tests.sh` – host regression suite (mount namespace)
 - `certs/` – your staged CAs (gitignored; never commit real certs)
 
 ## License

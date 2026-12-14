@@ -3,7 +3,7 @@
 # Triggered from the KernelSU manager's Action button. Staged certs take
 # effect after a reboot. Accepts .pem/.crt/.cer/.der and pre-hashed .0 files.
 MODDIR=${0%/*}
-SRC=/sdcard/mitm-certs
+SRC=${MITM_SRC:-/sdcard/mitm-certs}
 
 added=0
 skipped=0

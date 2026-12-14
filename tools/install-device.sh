@@ -55,7 +55,7 @@ adb $SERIAL_ARGS push "$MODDIR" "$TMP_SRC" >/dev/null || die "adb push failed"
 
 # One su call: replace the installed module with this copy, drop VCS files,
 # fix ownership, restore the executable bits adb push may have flattened.
-adb $SERIAL_ARGS shell "su -c 'rm -rf $MOD_DST && cp -a $TMP_SRC $MOD_DST && rm -rf $MOD_DST/.git $MOD_DST/.gitignore && chown -R root:root $MOD_DST && chmod 755 $MOD_DST/post-fs-data.sh $MOD_DST/service.sh $MOD_DST/action.sh $MOD_DST/customize.sh $MOD_DST/hash-cert.sh 2>/dev/null; true'" \
+adb $SERIAL_ARGS shell "su -c 'rm -rf $MOD_DST && cp -a $TMP_SRC $MOD_DST && rm -rf $MOD_DST/.git $MOD_DST/.gitignore && chown -R root:root $MOD_DST && chmod 755 $MOD_DST/post-fs-data.sh $MOD_DST/service.sh $MOD_DST/action.sh $MOD_DST/customize.sh $MOD_DST/uninstall.sh $MOD_DST/hash-cert.sh; chmod 644 $MOD_DST/common.sh 2>/dev/null; true'" \
     || die "su install failed (is the device rooted with KernelSU?)"
 
 if adb $SERIAL_ARGS shell "su -c 'test -f $MOD_DST/module.prop'" >/dev/null 2>&1; then

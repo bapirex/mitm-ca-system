@@ -8,8 +8,8 @@ VER=$(sed -n 's/^version=//p' "$ROOT/module.prop" | head -n 1)
 [ -n "$VER" ] || { echo "make-zip: cannot read version" >&2; exit 1; }
 OUT="$ROOT/mitm-ca-system-$VER.zip"
 rm -f "$OUT"
-(cd "$ROOT" && zip -r9 "$OUT" module.prop post-fs-data.sh service.sh \
+(cd "$ROOT" && zip -r9 "$OUT" module.prop common.sh post-fs-data.sh service.sh \
     action.sh customize.sh uninstall.sh hash-cert.sh tools certs README.md LICENSE \
-    -x 'certs/*.0' '*/.DS_Store' >/dev/null) || exit 1
+    -x '*/.DS_Store' >/dev/null) || exit 1
 echo "built: $OUT"
 unzip -l "$OUT" | tail -n 15

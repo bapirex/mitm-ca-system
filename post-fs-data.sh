@@ -1,73 +1,106 @@
 #!/system/bin/sh
 # post-fs-data.sh - merge custom CA certs over both system trust stores.
 # Runs pre-zygote, so every app process inherits the merged view.
-# Additive only: stock certs are copied through untouched; a staged file
-# whose name collides with a *different* stock cert is skipped.
+# Additive only: each store is rebuilt from ITS OWN stock directory, so
+# store-specific stock certs are preserved; a staged file whose name
+# collides with a *different* stock cert is skipped.
 MODDIR=${0%/*}
-LOG="$MODDIR/mitm-ca-system.log"
-APEX_CACERTS=/apex/com.android.conscrypt/cacerts
-SYS_CACERTS=/system/etc/security/cacerts
-WORK=/data/local/tmp/mitm-ca-system
+. "$MODDIR/common.sh"
 
-log() {
-    echo "$(date '+%m-%d %H:%M:%S') mitm-ca-system: $*" >> "$LOG"
-}
+log "post-fs-data start (boot $BOOT_ID)"
 
-# APEX may not be activated yet this early; wait briefly (blocking stage!).
-i=0
-while [ ! -d "$APEX_CACERTS" ] && [ "$i" -lt 8 ]; do
-    sleep 1
-    i=$((i + 1))
-done
-
-# Count staged custom certs first; stay a complete no-op if there are none.
-n_custom=0
-for f in "$MODDIR"/certs/*.0; do
-    [ -f "$f" ] && n_custom=$((n_custom + 1))
-done
+n_custom=$(custom_count)
 if [ "$n_custom" -eq 0 ]; then
     log "no custom certs staged, nothing to do"
+    # A bind from an earlier run in this boot must not survive after the
+    # certs were removed: put the stock stores back.
+    remove_mitm_binds
+    rm -rf "$WORK" "$STATE" 2>/dev/null
     exit 0
 fi
 
-# Rebuild a clean merged store every boot: stock + custom, nothing else.
-rm -rf "$WORK"
-mkdir -p "$WORK" || { log "FATAL: cannot create $WORK"; exit 0; }
-n_stock=0
-if [ -d "$APEX_CACERTS" ]; then
-    for c in "$APEX_CACERTS"/*; do
-        [ -f "$c" ] || continue
-        cp "$c" "$WORK/" 2>/dev/null && n_stock=$((n_stock + 1))
-    done
-fi
-n_add=0
-n_skip=0
-for f in "$MODDIR"/certs/*.0; do
-    [ -f "$f" ] || continue
-    base=$(basename "$f")
-    if [ -e "$WORK/$base" ]; then
-        if cmp -s "$f" "$WORK/$base"; then
-            continue
+# A previous run in the same kernel boot (soft reboot, or a retried
+# post-fs-data) may still have our bind in place. Remove it BEFORE touching
+# the staging dirs: rm -rf of a live bind source is exactly what leaves the
+# ".../deleted" empty store this module must never create.
+for mp in "$APEX_CACERTS" "$SYS_CACERTS"; do
+    if mount_is_mitm "$mp"; then
+        if unmount_mitm "$mp"; then
+            log "removed stale bind on $mp before rebuilding"
+        else
+            log "FATAL: cannot unmount stale bind on $mp; refusing to touch staging"
+            exit 0
         fi
-        log "WARN: $base collides with a stock cert, keeping stock"
-        n_skip=$((n_skip + 1))
-        continue
+    elif [ -n "$(mount_root "$mp")" ]; then
+        log "WARN: $mp already has a foreign mount ($(mount_root "$mp"))"
     fi
-    cp "$f" "$WORK/$base" && n_add=$((n_add + 1))
 done
-chmod 644 "$WORK"/*.0 2>/dev/null
-# Platform TrustManager silently skips files without the system_file
-# context, so label everything we staged (best-effort).
-chcon -R u:object_r:system_file:s0 "$WORK" 2>/dev/null || true
 
-if mount --bind "$WORK" "$APEX_CACERTS" 2>/dev/null; then
-    log "apex store bound ($n_stock stock + $n_add added, $n_skip skipped)"
-else
-    log "apex bind FAILED (apex not ready? service.sh will retry)"
+# APEX may not be populated yet this early. Wait for a NON-EMPTY store:
+# binding a store with zero stock certs is worse than no module at all.
+i=0
+while ! apex_ready; do
+    [ "$i" -ge "$APEX_WAIT" ] && break
+    sleep 1
+    i=$((i + 1))
+done
+if ! apex_ready; then
+    log "apex store still empty after ${i}s; leaving both stock stores untouched (service.sh will retry)"
+    rm -f "$STATE"
+    exit 0
 fi
-if mount --bind "$WORK" "$SYS_CACERTS" 2>/dev/null; then
-    log "system store bound"
+
+rm -rf "$WORK" || { log "FATAL: cannot clear $WORK"; exit 0; }
+mkdir -p "$WORK" || { log "FATAL: cannot create $WORK"; exit 0; }
+
+A_OK=0
+S_OK=0
+A_STOCK=0
+A_ADD=0
+S_STOCK=0
+S_ADD=0
+
+if build_store "$APEX_CACERTS" "$WORK_APEX"; then
+    A_STOCK=$B_STOCK
+    A_ADD=$B_ADD
+    A_OK=1
+    log "staged apex store: $B_STOCK stock + $B_ADD added, $B_SKIP skipped"
 else
-    log "system bind FAILED"
+    log "FATAL: apex staging failed: $B_ERROR"
 fi
+if build_store "$SYS_CACERTS" "$WORK_SYS"; then
+    S_STOCK=$B_STOCK
+    S_ADD=$B_ADD
+    S_OK=1
+    log "staged system store: $B_STOCK stock + $B_ADD added, $B_SKIP skipped"
+else
+    log "FATAL: system staging failed: $B_ERROR"
+fi
+
+if [ "$A_OK" -ne 1 ]; then
+    log "FATAL: cannot stage the apex store; leaving both stock stores untouched"
+    rm -rf "$WORK"
+    rm -f "$STATE"
+    exit 0
+fi
+
+# Record what was built before binding, so service.sh can reuse a complete
+# store instead of recopying it when a bind was the only failure.
+write_state
+
+if bind_store "$WORK_APEX" "$APEX_CACERTS"; then
+    log "apex store bound and verified ($A_STOCK stock + $A_ADD added, $((A_STOCK + A_ADD)) total)"
+else
+    log "FATAL: apex bind failed verification ($VREASON); stock store left in place"
+fi
+if [ "$S_OK" -eq 1 ]; then
+    if bind_store "$WORK_SYS" "$SYS_CACERTS"; then
+        log "system store bound and verified ($S_STOCK stock + $S_ADD added, $((S_STOCK + S_ADD)) total)"
+    else
+        log "FATAL: system bind failed verification ($VREASON); stock store left in place"
+    fi
+else
+    log "WARN: system store not staged; service.sh will retry it"
+fi
+
 exit 0

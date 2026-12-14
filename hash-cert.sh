@@ -2,8 +2,8 @@
 # hash-cert.sh [--pem-out FILE] <certfile>
 # Prints "<subject_hash_old>.0" for the certificate. With --pem-out, also
 # writes the normalized PEM encoding there (handy for trust-store staging).
-# Only needs: sh, base64, md5sum, xxd, dd/mktemp (BusyBox set is plenty).
-# POSIX-sh clean on purpose, so it also runs under bash for host testing.
+# Only needs: sh, expr, base64, md5sum, xxd, mktemp (BusyBox set is plenty).
+# POSIX-sh clean on purpose (dash, BusyBox ash, mksh, bash), no bashisms.
 #
 # Algorithm (matches `openssl x509 -subject_hash_old`):
 #   name = hex( MD5(subject_DER)[3] MD5[2] MD5[1] MD5[0] ) + ".0"
@@ -16,9 +16,16 @@ LEN=0
 HDR=0
 TAG=""
 
+# hex_substr <offset> <length> - POSIX-safe substring of $HEX (chars, not bytes).
+# cut is used instead of expr substr: toybox expr on Android does not
+# implement substr.
+hex_substr() {
+    printf '%s' "$HEX" | cut -c$(( $1 + 1 ))-$(( $1 + $2 )) 2>/dev/null
+}
+
 byte_at() {
     # $1 = byte offset -> prints two hex chars
-    printf '%s' "${HEX:$(($1 * 2)):2}"
+    printf '%s' "$(hex_substr $(( $1 * 2 )) 2)"
 }
 
 # read_tlv <byte-offset>
@@ -40,7 +47,7 @@ read_tlv() {
             echo "hash-cert: unsupported length encoding" >&2
             return 1
         fi
-        LEN=$((0x$(printf '%s' "${HEX:$((_o * 2)):$(($_n * 2))}")))
+        LEN=$((0x$(hex_substr $((_o * 2)) $((_n * 2)))))
         HDR=$((2 + _n))
         NEXT=$((_o + LEN))
     fi
@@ -103,7 +110,7 @@ main() {
     [ "$TAG" -eq 48 ] || { echo "hash-cert: subject is not a Name SEQUENCE" >&2; return 1; }
     _subj_start=$_p
     _subj_len=$((HDR + LEN))
-    printf '%s' "${HEX:$((_subj_start * 2)):$(($_subj_len * 2))}" \
+    hex_substr $((_subj_start * 2)) $((_subj_len * 2)) \
         | xxd -r -p > "$_subj"
     _md5=$(md5sum < "$_subj" | cut -d' ' -f1)
     [ "${#_md5}" -eq 32 ] || { echo "hash-cert: md5sum failed" >&2; return 1; }
@@ -113,11 +120,24 @@ main() {
     _b2=$(printf '%s' "$_md5" | cut -c5-6)
     _b3=$(printf '%s' "$_md5" | cut -c7-8)
     if [ -n "$PEM_OUT" ]; then
+        # No fold on Android: wrap with awk instead. Verify by decoding the
+        # result back and comparing with the DER we started from, so a broken
+        # pipeline can never leave a header-only "certificate" behind.
+        _pem_tmp="$PEM_OUT.tmp.$$"
         {
             printf '%s\n' '-----BEGIN CERTIFICATE-----'
-            base64 < "$_der" 2>/dev/null | fold -w 64
+            base64 < "$_der" 2>/dev/null \
+                | awk '{ for (i = 1; i <= length($0); i += 64) print substr($0, i, 64) }'
             printf '%s\n' '-----END CERTIFICATE-----'
-        } > "$PEM_OUT" 2>/dev/null || { echo "hash-cert: cannot write $PEM_OUT" >&2; return 1; }
+        } > "$_pem_tmp" 2>/dev/null
+        if ! awk '/-----BEGIN CERTIFICATE-----/{f=1;next}/-----END CERTIFICATE-----/{f=0}f' "$_pem_tmp" 2>/dev/null \
+                | base64 -d 2>/dev/null | cmp -s - "$_der"; then
+            rm -f "$_pem_tmp"
+            echo "hash-cert: cannot write a valid PEM encoding to $PEM_OUT" >&2
+            return 1
+        fi
+        mv "$_pem_tmp" "$PEM_OUT" 2>/dev/null \
+            || { rm -f "$_pem_tmp"; echo "hash-cert: cannot write $PEM_OUT" >&2; return 1; }
     fi
     printf '%s%s%s%s.0\n' "$_b3" "$_b2" "$_b1" "$_b0"
     return 0
