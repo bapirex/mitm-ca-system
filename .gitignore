@@ -7,4 +7,6 @@ certs/*.crt
 !certs/.gitkeep
 mitm-ca-system-*.zip
 mitm-ca-system.log
+# Bench reports stay local: they reference private projects and paths.
+REPORT_*.md
 .DS_Store
